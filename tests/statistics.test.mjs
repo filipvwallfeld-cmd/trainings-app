@@ -6,6 +6,7 @@ import { createServer } from 'vite'
 const root = fileURLToPath(new URL('..', import.meta.url))
 const server = await createServer({ root, configFile: false, appType: 'custom', server: { middlewareMode: true, hmr: false } })
 const { calculateExerciseStatistics, calculateProgressEntries, calculateWorkoutSummary } = await server.ssrLoadModule('/src/statistics.ts')
+const { addTemplateStep, applySessionExerciseToTemplate, createTemplateStep, moveTemplateStep, removeTemplateStep, updateTemplateStep } = await server.ssrLoadModule('/src/templates.ts')
 
 after(async () => server.close())
 
@@ -126,4 +127,66 @@ test('zeigt im Fortschrittsbereich nur Exercises mit abgeschlossenen historische
   const exercise = (id, name) => ({ id, name, category: 'Brust', goal: '', execution: '', mistakes: '', easier: '', harder: '', substitute: '', primaryMuscle: 'Brust', equipment: 'Maschine', laterality: 'bilateral', trackingMode: 'weight_reps', custom: false })
   const entries = calculateProgressEntries(sessions, [exercise('never-used', 'Nie trainiert'), exercise('trained-id', 'Trainiert')])
   assert.deepEqual(entries.map((entry) => entry.exercise.id), ['trained-id'])
+})
+
+const editableTemplate = () => ({
+  id: 'training-a',
+  name: 'Training A',
+  shortName: 'A',
+  kind: 'strength',
+  description: '',
+  frequency: '1×',
+  steps: [
+    { templateExerciseId: 'chest', exerciseId: 'chest-press', section: 'strength', prescription: '3 × 10', note: '', targetSets: 3, restSeconds: 150 },
+    { templateExerciseId: 'row', exerciseId: 'machine-row', section: 'strength', prescription: '3 × 10', note: '', targetSets: 3, restSeconds: 150 },
+    { templateExerciseId: 'core', exerciseId: 'dead-bug', section: 'core', prescription: '2 × 8', note: '', targetSets: 2, restSeconds: 90 },
+  ],
+})
+
+test('bearbeitet Übungen dauerhaft in der Vorlage ohne die Ausgangsvorlage zu verändern', () => {
+  const original = editableTemplate()
+  const replaced = updateTemplateStep(original, 'chest', { exerciseId: 'incline-press', targetSets: 4, restSeconds: 180 })
+  const added = addTemplateStep(replaced, createTemplateStep(replaced.id, 'leg-press', 'strength'), 'chest')
+  const moved = moveTemplateStep(added, 'row', -1)
+  const cleaned = removeTemplateStep(moved, 'core')
+
+  assert.equal(original.steps[0].exerciseId, 'chest-press')
+  assert.equal(cleaned.steps.find((step) => step.templateExerciseId === 'chest').exerciseId, 'incline-press')
+  assert.equal(cleaned.steps.find((step) => step.templateExerciseId === 'chest').targetSets, 4)
+  assert.equal(cleaned.steps.filter((step) => step.section === 'strength').length, 3)
+  assert.equal(cleaned.steps.some((step) => step.templateExerciseId === 'core'), false)
+})
+
+test('übernimmt Session-Ersatz oder neue Übung in den Plan ohne die Session zu mutieren', () => {
+  const original = editableTemplate()
+  const replacement = {
+    id: 'session-exercise',
+    templateExerciseId: 'chest',
+    exerciseId: 'incline-press',
+    exerciseName: 'Schrägbankdrücken',
+    source: 'replacement',
+    replacedExerciseId: 'chest-press',
+    order: 0,
+    section: 'strength',
+    prescription: '4 × 8',
+    note: '',
+    targetSets: 4,
+    restSeconds: 180,
+    sets: [],
+    userNote: '',
+    skipped: false,
+    removed: false,
+  }
+  const result = applySessionExerciseToTemplate(original, replacement)
+
+  assert.equal(result.template.steps[0].exerciseId, 'incline-press')
+  assert.equal(result.template.steps[0].targetSets, 4)
+  assert.equal(result.template.steps[0].note, '')
+  assert.equal(original.steps[0].exerciseId, 'chest-press')
+  assert.equal(replacement.source, 'replacement')
+
+  const addedExercise = { ...replacement, id: 'added', templateExerciseId: undefined, exerciseId: 'leg-press', source: 'added', order: 1 }
+  const addedResult = applySessionExerciseToTemplate(original, addedExercise, 'chest')
+  assert.equal(addedResult.template.steps[1].exerciseId, 'leg-press')
+  assert.ok(addedResult.templateExerciseId.startsWith('training-a-custom-'))
 })

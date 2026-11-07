@@ -108,6 +108,20 @@ p, h1, h2, h3 { margin-top: 0; }
 .plan-section-title span { color: var(--muted); font-size: .72rem; font-weight: 900; letter-spacing: .1em; text-transform: uppercase; }
 .plan-section.strength .plan-section-title span { color: var(--lime); }
 .plan-section-title small { color: #626a76; }
+.plan-detail-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: -8px 0 22px; }
+.plan-detail-actions > :only-child { grid-column: 1 / -1; }
+.edit-plan-button { min-height: 50px; border: 1px solid #3b434e; border-radius: 15px; background: #1b2027; color: var(--text); font-weight: 800; cursor: pointer; }
+.plan-step.editing { grid-template-columns: 36px 1fr; }
+.plan-step-editor { display: grid; grid-template-columns: 100px 1fr; gap: 11px; margin-top: 12px; }
+.plan-step-editor label { display: grid; gap: 5px; color: var(--muted); font-size: .7rem; font-weight: 800; }
+.plan-step-editor label.wide { grid-column: 1 / -1; }
+.plan-step-editor input { min-width: 0; width: 100%; height: 40px; border: 1px solid #343b46; border-radius: 10px; background: #0d1014; color: var(--text); padding: 0 10px; }
+.plan-editor-actions { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr 42px 42px; gap: 6px; }
+.plan-editor-actions button, .add-plan-exercise { min-height: 38px; border: 1px solid #343b46; border-radius: 10px; background: #1b2027; color: #c6ccd5; font-weight: 750; cursor: pointer; }
+.plan-editor-actions button:nth-child(2) { color: #ff8f8f; }
+.add-plan-exercise { width: 100%; margin-top: 8px; border-style: dashed; color: var(--lime); }
+.plan-edit-footer { display: grid; gap: 9px; margin-top: 22px; }
+.reset-plan-button { min-height: 46px; border: 0; background: transparent; color: #8e96a2; cursor: pointer; }
 .sticky-action { position: sticky; bottom: calc(80px + env(safe-area-inset-bottom)); margin-top: 18px; box-shadow: 0 15px 35px #000; }
 .notice { border-radius: 20px; padding: 19px; margin-top: 18px; }
 .notice > strong { display: block; margin-bottom: 12px; }
@@ -251,6 +265,7 @@ p, h1, h2, h3 { margin-top: 0; }
 .session-exercise-menu > div { position: absolute; z-index: 8; top: 42px; right: 0; width: 190px; padding: 6px; border: 1px solid #353c47; border-radius: 14px; background: #181c23; box-shadow: 0 16px 45px rgba(0,0,0,.42); display: grid; gap: 3px; }
 .session-exercise-menu button { border: 0; border-radius: 10px; background: transparent; color: var(--text); padding: 10px; text-align: left; cursor: pointer; }
 .session-exercise-menu button:hover { background: var(--surface-2); }
+.session-exercise-menu button.persist-plan-action { color: var(--lime); }
 .exercise-head { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; gap: 8px; align-items: start; }
 .exercise-index { color: #5f6773; font-size: .7rem; font-weight: 900; padding-top: 5px; }
 .exercise-head h2 { margin: 0 0 4px; font-size: 1.12rem; letter-spacing: -.025em; }

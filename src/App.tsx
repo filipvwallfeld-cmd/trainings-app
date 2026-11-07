@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
-import { exerciseById as systemExerciseById, exercises as systemExercises, freeWorkoutTemplate, medicalNotice, neckWarning, painRules, planUnits, unitById } from './data'
+import { exerciseById as systemExerciseById, exercises as systemExercises, freeWorkoutTemplate, medicalNotice, neckWarning, painRules, planUnits as defaultPlanUnits } from './data'
 import { clearSessions, deleteSession, getAllSessions, importBackup, isValidBackup, saveSession } from './db'
 import { createCustomExercise, getCustomExercises, saveCustomExercise } from './exercise-db'
 import { exerciseFilters, filterExercises, recentExerciseIds, type ExerciseFilter } from './exercise-library'
 import { createSessionExercise, createSet, createSetsFromPrevious, createWorkoutSession, DEFAULT_REST_SECONDS, findLastCompletedSets, isSetCompleted, sessionHasCompletedSet } from './session'
 import { calculateExerciseStatistics, calculateProgressEntries, calculateWorkoutSummary, toSetPerformance, type ExerciseProgressPoint, type ExerciseStatistics, type SetPerformance } from './statistics'
-import type { BackupFile, Category, CustomExerciseInput, Exercise, ExerciseTrackingMode, SessionExercise, WorkoutExercise, WorkoutSection, WorkoutSession } from './types'
+import { deleteWorkoutTemplate, getWorkoutTemplates, saveWorkoutTemplate } from './template-db'
+import { addTemplateStep, applySessionExerciseToTemplate, createTemplateStep, moveTemplateStep, removeTemplateStep, updateTemplateStep } from './templates'
+import type { BackupFile, Category, CustomExerciseInput, Exercise, ExerciseTrackingMode, SessionExercise, WorkoutExercise, WorkoutSection, WorkoutSession, WorkoutTemplate } from './types'
 
 type Tab = 'today' | 'train' | 'plan' | 'exercises' | 'progress' | 'history' | 'settings'
 
@@ -46,6 +48,7 @@ function sessionMinutes(session: WorkoutSession) {
 function App() {
   const [sessions, setSessions] = useState<WorkoutSession[]>([])
   const [customExercises, setCustomExercises] = useState<Exercise[]>([])
+  const [workoutTemplates, setWorkoutTemplates] = useState<WorkoutTemplate[]>(defaultPlanUnits)
   const [active, setActive] = useState<WorkoutSession | null>(null)
   const [tab, setTab] = useState<Tab>('today')
   const [detailId, setDetailId] = useState<string | null>(null)
@@ -61,7 +64,14 @@ function App() {
   }
 
   useEffect(() => {
-    Promise.all([refresh(), getCustomExercises().then(setCustomExercises)])
+    Promise.all([getAllSessions(), getCustomExercises(), getWorkoutTemplates()])
+      .then(([allSessions, savedExercises, savedTemplates]) => {
+        setSessions(allSessions)
+        setActive(allSessions.find((session) => session.status === 'active') ?? null)
+        setCustomExercises(savedExercises)
+        const savedById = new Map(savedTemplates.map((template) => [template.id, template]))
+        setWorkoutTemplates(defaultPlanUnits.map((template) => savedById.get(template.id) ?? template))
+      })
       .catch(() => setToast('Lokale Daten konnten nicht vollständig geladen werden.'))
       .finally(() => setLoading(false))
   }, [])
@@ -90,13 +100,15 @@ function App() {
     window.location.hash = `/${nextTab}${id ? `/${id}` : ''}`
   }
 
+  const workoutTemplateById = useMemo(() => new Map([...workoutTemplates, freeWorkoutTemplate].map((template) => [template.id, template])), [workoutTemplates])
+
   const begin = async (unitId: string) => {
     if (active) {
       setToast('Dein unfertiges Training wurde wieder geöffnet.')
       navigate('train')
       return
     }
-    const unit = unitById.get(unitId)
+    const unit = workoutTemplateById.get(unitId)
     if (!unit) throw new Error('Trainingseinheit nicht gefunden')
     const session = createWorkoutSession(unit, sessions.filter((item) => item.status === 'completed'))
     await saveSession(session)
@@ -135,17 +147,43 @@ function App() {
     return created
   }
 
+  const persistTemplate = async (template: WorkoutTemplate) => {
+    await saveWorkoutTemplate(template)
+    setWorkoutTemplates((current) => current.map((item) => item.id === template.id ? template : item))
+    setToast('Trainingsplan dauerhaft gespeichert.')
+  }
+
+  const resetTemplate = async (templateId: string) => {
+    const original = defaultPlanUnits.find((template) => template.id === templateId)
+    if (!original) return
+    await deleteWorkoutTemplate(templateId)
+    setWorkoutTemplates((current) => current.map((item) => item.id === templateId ? original : item))
+    setToast('Standardplan wiederhergestellt.')
+  }
+
+  const persistSessionExercise = async (session: WorkoutSession, exercise: SessionExercise) => {
+    if (!session.templateId) throw new Error('Freie Einheiten haben keinen dauerhaften Trainingsplan.')
+    const template = workoutTemplateById.get(session.templateId)
+    if (!template) throw new Error('Trainingsplan nicht gefunden.')
+    const previousTemplateExerciseId = [...session.exercises]
+      .filter((item) => item.section === exercise.section && item.order < exercise.order && item.templateExerciseId)
+      .sort((left, right) => right.order - left.order)[0]?.templateExerciseId
+    const result = applySessionExerciseToTemplate(template, exercise, previousTemplateExerciseId)
+    await persistTemplate(result.template)
+    return result.templateExerciseId
+  }
+
   const completed = sessions.filter((session) => session.status === 'completed')
   const latest = completed[0]
 
   if (loading) return <div className="splash"><div className="brand-mark">M</div><p>Dein Training wird geladen …</p></div>
 
   let content: ReactNode
-  if (tab === 'today') content = <Today latest={latest} active={active} onBegin={begin} onOpenHistory={(id) => navigate('history', id)} />
+  if (tab === 'today') content = <Today latest={latest} active={active} planUnits={workoutTemplates} onBegin={begin} onOpenHistory={(id) => navigate('history', id)} />
   else if (tab === 'train') content = active
-    ? <ActiveWorkout session={active} history={completed} availableExercises={allExercises} availableExerciseById={allExerciseById} onCreateCustom={addCustomExercise} onChange={setActive} onComplete={complete} onAbort={abort} onToast={setToast} />
-    : <Train onBegin={begin} />
-  else if (tab === 'plan') content = <Plan selectedId={planId} onSelect={(id) => navigate('plan', id)} onBegin={begin} />
+    ? <ActiveWorkout session={active} history={completed} availableExercises={allExercises} availableExerciseById={allExerciseById} onCreateCustom={addCustomExercise} onChange={setActive} onComplete={complete} onAbort={abort} onPersistExercise={persistSessionExercise} onToast={setToast} />
+    : <Train planUnits={workoutTemplates} onBegin={begin} />
+  else if (tab === 'plan') content = <Plan selectedId={planId} planUnits={workoutTemplates} availableExercises={allExercises} recentIds={recentExerciseIds(completed)} onSelect={(id) => navigate('plan', id)} onBegin={begin} onCreateCustom={addCustomExercise} onSave={persistTemplate} onReset={resetTemplate} />
   else if (tab === 'exercises') content = <Exercises sessions={completed} availableExercises={allExercises} onCreateCustom={addCustomExercise} onOpenProgress={(id) => navigate('progress', id)} />
   else if (tab === 'progress') content = <Progress sessions={completed} availableExercises={allExercises} detailId={progressId} onOpen={(id) => navigate('progress', id)} onBack={() => navigate('progress')} />
   else if (tab === 'history') content = <History sessions={completed} exerciseById={allExerciseById} detailId={detailId} onOpen={(id) => navigate('history', id)} onBack={() => navigate('history')} onDelete={async (id) => { await deleteSession(id); await refresh(); navigate('history'); setToast('Eintrag gelöscht.') }} />
@@ -171,7 +209,7 @@ function PageHeader({ eyebrow, title, text }: { eyebrow: string; title: string; 
   return <header className="page-header"><span className="eyebrow">{eyebrow}</span><h1>{title}</h1>{text && <p>{text}</p>}</header>
 }
 
-function Today({ latest, active, onBegin, onOpenHistory }: { latest?: WorkoutSession; active: WorkoutSession | null; onBegin: (id: string) => void; onOpenHistory: (id: string) => void }) {
+function Today({ latest, active, planUnits, onBegin, onOpenHistory }: { latest?: WorkoutSession; active: WorkoutSession | null; planUnits: WorkoutTemplate[]; onBegin: (id: string) => void; onOpenHistory: (id: string) => void }) {
   const hour = new Date().getHours()
   const greeting = hour < 11 ? 'Guten Morgen' : hour < 18 ? 'Hallo' : 'Guten Abend'
   return (
@@ -184,7 +222,7 @@ function Today({ latest, active, onBegin, onOpenHistory }: { latest?: WorkoutSes
       </section>
       <div className="section-heading"><h2>Heute auswählen</h2><span>Dein Plan</span></div>
       <div className="unit-grid">
-        {planUnits.filter((unit) => unit.id !== 'training-a').map((unit) => <UnitCard key={unit.id} unitId={unit.id} onBegin={onBegin} />)}
+        {planUnits.filter((unit) => unit.id !== 'training-a').map((unit) => <UnitCard key={unit.id} unit={unit} onBegin={onBegin} />)}
       </div>
       <div className="section-heading"><h2>Zuletzt</h2></div>
       {latest ? (
@@ -197,33 +235,91 @@ function Today({ latest, active, onBegin, onOpenHistory }: { latest?: WorkoutSes
   )
 }
 
-function UnitCard({ unitId, onBegin }: { unitId: string; onBegin: (id: string) => void }) {
-  const unit = unitById.get(unitId)!
+function UnitCard({ unit, onBegin }: { unit: WorkoutTemplate; onBegin: (id: string) => void }) {
   const icon = unit.kind === 'strength' ? '↗' : unit.id === 'mobility' ? '≈' : unit.id === 'knee' ? '⌁' : unit.id === 'neck' ? '◉' : unit.id === 'cardio' ? '⌁' : '◇'
   return <button className={`unit-card accent-${unit.id}`} onClick={() => onBegin(unit.id)}><span className="unit-icon">{icon}</span><span><strong>{unit.shortName}</strong><small>{unit.frequency}</small></span><b>›</b></button>
 }
 
-function Train({ onBegin }: { onBegin: (id: string) => void }) {
+function Train({ planUnits, onBegin }: { planUnits: WorkoutTemplate[]; onBegin: (id: string) => void }) {
   return <><PageHeader eyebrow="Bereit, wenn du es bist" title="Trainieren" text="Wähle eine Einheit. Deine Eingaben bleiben automatisch auf diesem Gerät gespeichert." />
     <div className="stack">
       {planUnits.slice(0, 2).map((unit, index) => <article className="training-choice" key={unit.id}><div className="choice-number">0{index + 1}</div><span className="tag">{unit.frequency}</span><h2>{unit.name}</h2><p>{unit.description}</p><div className="choice-meta"><span>{unit.steps.filter((step) => step.section === 'strength').length} Kraftübungen</span><span>ca. 60–75 Min</span></div><button className="primary wide" onClick={() => onBegin(unit.id)}>Training starten <span>→</span></button></article>)}
     </div>
     <button className="free-workout-button" onClick={() => onBegin(freeWorkoutTemplate.id)}><span><strong>Freie Einheit</strong><small>Übungen für heute selbst zusammenstellen</small></span><b>+</b></button>
     <div className="section-heading"><h2>Kurze Routinen</h2></div>
-    <div className="unit-grid">{planUnits.slice(2).map((unit) => <UnitCard key={unit.id} unitId={unit.id} onBegin={onBegin} />)}</div>
+    <div className="unit-grid">{planUnits.slice(2).map((unit) => <UnitCard key={unit.id} unit={unit} onBegin={onBegin} />)}</div>
   </>
 }
 
-function Plan({ selectedId, onSelect, onBegin }: { selectedId: string | null; onSelect: (id: string) => void; onBegin: (id: string) => void }) {
+function Plan({ selectedId, planUnits, availableExercises, recentIds, onSelect, onBegin, onCreateCustom, onSave, onReset }: {
+  selectedId: string | null
+  planUnits: WorkoutTemplate[]
+  availableExercises: Exercise[]
+  recentIds: string[]
+  onSelect: (id: string) => void
+  onBegin: (id: string) => void
+  onCreateCustom: (input: CustomExerciseInput) => Promise<Exercise>
+  onSave: (template: WorkoutTemplate) => Promise<void>
+  onReset: (templateId: string) => Promise<void>
+}) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState<WorkoutTemplate | null>(null)
+  const [picker, setPicker] = useState<{ mode: 'add' | 'replace'; section: WorkoutSection; templateExerciseId?: string } | null>(null)
+
+  useEffect(() => {
+    setEditing(false)
+    setDraft(null)
+    setPicker(null)
+  }, [selectedId])
+
+  const unit = selectedId ? planUnits.find((item) => item.id === selectedId) : undefined
+  const shownUnit = draft ?? unit
+  const startEditing = () => {
+    if (!unit) return
+    setDraft({ ...unit, steps: unit.steps.map((step, index) => ({ ...step, templateExerciseId: step.templateExerciseId ?? `${unit.id}-step-${index}` })) })
+    setEditing(true)
+  }
+  const cancelEditing = () => {
+    setDraft(null)
+    setEditing(false)
+    setPicker(null)
+  }
+  const saveEditing = async () => {
+    if (!draft) return
+    await onSave(draft)
+    setEditing(false)
+    setDraft(null)
+  }
+  const chooseExercise = (exercise: Exercise) => {
+    if (!draft || !picker) return
+    if (picker.mode === 'replace' && picker.templateExerciseId) {
+      setDraft(updateTemplateStep(draft, picker.templateExerciseId, { exerciseId: exercise.id }))
+    } else {
+      setDraft(addTemplateStep(draft, createTemplateStep(draft.id, exercise.id, picker.section)))
+    }
+    setPicker(null)
+  }
+
   if (selectedId) {
-    const unit = unitById.get(selectedId)
-    if (unit) return <><button className="back-button" onClick={() => window.location.hash = '/plan'}>← Plan</button><PageHeader eyebrow={unit.frequency} title={unit.name} text={unit.description} />
-      {(unit.kind === 'strength' ? (['warmup', 'strength', 'core', 'cooldown'] as WorkoutSection[]) : ['routine'] as WorkoutSection[]).map((section) => {
-        const sectionSteps = unit.steps.filter((step) => (step.section ?? 'routine') === section)
+    if (shownUnit) return <><button className="back-button" onClick={() => editing ? cancelEditing() : window.location.hash = '/plan'}>← {editing ? 'Abbrechen' : 'Plan'}</button><PageHeader eyebrow={editing ? 'Dauerhaft bearbeiten' : shownUnit.frequency} title={shownUnit.name} text={editing ? 'Änderungen gelten für alle künftig gestarteten Trainings.' : shownUnit.description} />
+      <div className="plan-detail-actions">{editing ? <><button className="secondary-button" onClick={cancelEditing}>Abbrechen</button><button className="primary" onClick={saveEditing}>Plan speichern</button></> : <button className="edit-plan-button" onClick={startEditing}>✎ Trainingsplan bearbeiten</button>}</div>
+      {(shownUnit.kind === 'strength' ? (['warmup', 'strength', 'core', 'cooldown'] as WorkoutSection[]) : ['routine'] as WorkoutSection[]).map((section) => {
+        const sectionSteps = shownUnit.steps.filter((step) => (step.section ?? 'routine') === section)
         if (!sectionSteps.length) return null
-        return <section className={section === 'strength' ? 'plan-section strength' : 'plan-section'} key={section}><div className="plan-section-title"><span>{sectionLabels[section]}</span><small>{sectionSteps.length} Übungen</small></div><div className="plan-list">{sectionSteps.map((item, index) => { const exercise = systemExerciseById.get(item.exerciseId); return <article className="plan-step" key={item.templateExerciseId ?? `${item.exerciseId}-${index}`}><span>{String(index + 1).padStart(2, '0')}</span><div><h3>{exercise?.name}</h3><strong>{item.prescription}</strong><p>{item.note}</p></div></article> })}</div></section>
+        return <section className={section === 'strength' ? 'plan-section strength' : 'plan-section'} key={section}><div className="plan-section-title"><span>{sectionLabels[section]}</span><small>{sectionSteps.length} Übungen</small></div><div className="plan-list">{sectionSteps.map((item, index) => {
+          const exercise = availableExercises.find((candidate) => candidate.id === item.exerciseId)
+          const templateExerciseId = item.templateExerciseId ?? `${shownUnit.id}:${item.exerciseId}:${shownUnit.steps.indexOf(item)}`
+          return <article className={editing ? 'plan-step editing' : 'plan-step'} key={templateExerciseId}><span>{String(index + 1).padStart(2, '0')}</span><div><h3>{exercise?.name ?? item.exerciseId}</h3>{editing ? <div className="plan-step-editor">
+            <div className="plan-editor-actions"><button onClick={() => setPicker({ mode: 'replace', section, templateExerciseId })}>Tauschen</button><button onClick={() => draft && setDraft(removeTemplateStep(draft, templateExerciseId))}>Entfernen</button><button aria-label="Nach oben" onClick={() => draft && setDraft(moveTemplateStep(draft, templateExerciseId, -1))}>↑</button><button aria-label="Nach unten" onClick={() => draft && setDraft(moveTemplateStep(draft, templateExerciseId, 1))}>↓</button></div>
+            <label><span>Sätze</span><input inputMode="numeric" min="1" type="number" value={item.targetSets ?? 1} onChange={(event) => draft && setDraft(updateTemplateStep(draft, templateExerciseId, { targetSets: Math.max(1, Number(event.target.value) || 1) }))} /></label>
+            <label className="wide"><span>Vorgabe</span><input value={item.prescription} onChange={(event) => draft && setDraft(updateTemplateStep(draft, templateExerciseId, { prescription: event.target.value }))} /></label>
+            <label><span>Pause Sek.</span><input inputMode="numeric" min="0" step="30" type="number" value={item.restSeconds ?? DEFAULT_REST_SECONDS} onChange={(event) => draft && setDraft(updateTemplateStep(draft, templateExerciseId, { restSeconds: Math.max(0, Number(event.target.value) || 0) }))} /></label>
+            <label className="wide"><span>Hinweis</span><input value={item.note} onChange={(event) => draft && setDraft(updateTemplateStep(draft, templateExerciseId, { note: event.target.value }))} /></label>
+          </div> : <><strong>{item.prescription}</strong><p>{item.note}</p></>}</div></article>
+        })}</div>{editing && <button className="add-plan-exercise" onClick={() => setPicker({ mode: 'add', section })}>+ Übung zu {sectionLabels[section]} hinzufügen</button>}</section>
       })}
-      <button className="primary wide sticky-action" onClick={() => onBegin(unit.id)}>Einheit starten</button>
+      {editing ? <div className="plan-edit-footer"><button className="primary wide" onClick={saveEditing}>Änderungen dauerhaft speichern</button><button className="reset-plan-button" onClick={async () => { if (!window.confirm('Diesen Trainingsplan auf den ursprünglichen Standard zurücksetzen?')) return; await onReset(shownUnit.id); cancelEditing() }}>Standardplan wiederherstellen</button></div> : <button className="primary wide sticky-action" onClick={() => onBegin(shownUnit.id)}>Einheit starten</button>}
+      {picker && <ExercisePicker mode={picker.mode} scope="template" currentExerciseId={picker.templateExerciseId ? shownUnit.steps.find((step) => step.templateExerciseId === picker.templateExerciseId)?.exerciseId : undefined} availableExercises={availableExercises} recentIds={recentIds} onCreateCustom={onCreateCustom} onSelect={chooseExercise} onClose={() => setPicker(null)} />}
     </>
   }
   return <><PageHeader eyebrow="Trainingsplan Version 7" title="Dein Plan" text="2–3 realistische Trainingstage mit Kraft, Mobility und Prävention." />
@@ -352,7 +448,7 @@ function Info({ label, value }: { label: string; value: string }) {
   return <div className="info-row"><strong>{label}</strong><p className={value.startsWith('Im Trainingsplan') ? 'muted' : ''}>{value}</p></div>
 }
 
-function ActiveWorkout({ session, history, availableExercises, availableExerciseById, onCreateCustom, onChange, onComplete, onAbort, onToast }: { session: WorkoutSession; history: WorkoutSession[]; availableExercises: Exercise[]; availableExerciseById: Map<string, Exercise>; onCreateCustom: (input: CustomExerciseInput) => Promise<Exercise>; onChange: (session: WorkoutSession) => void; onComplete: (session: WorkoutSession) => void; onAbort: (sessionId: string) => Promise<void>; onToast: (message: string) => void }) {
+function ActiveWorkout({ session, history, availableExercises, availableExerciseById, onCreateCustom, onChange, onComplete, onAbort, onPersistExercise, onToast }: { session: WorkoutSession; history: WorkoutSession[]; availableExercises: Exercise[]; availableExerciseById: Map<string, Exercise>; onCreateCustom: (input: CustomExerciseInput) => Promise<Exercise>; onChange: (session: WorkoutSession) => void; onComplete: (session: WorkoutSession) => void; onAbort: (sessionId: string) => Promise<void>; onPersistExercise: (session: WorkoutSession, exercise: SessionExercise) => Promise<string>; onToast: (message: string) => void }) {
   const [finishOpen, setFinishOpen] = useState(false)
   const [abortOpen, setAbortOpen] = useState(false)
   const [emptyOpen, setEmptyOpen] = useState(false)
@@ -417,6 +513,15 @@ function ActiveWorkout({ session, history, availableExercises, availableExercise
     setPicker(null)
   }
 
+  const persistExercise = async (exerciseIndex: number, exercise: SessionExercise) => {
+    try {
+      const templateExerciseId = await onPersistExercise(session, exercise)
+      updateExercise(exerciseIndex, (current) => ({ ...current, templateExerciseId }))
+    } catch (cause) {
+      onToast(cause instanceof Error ? cause.message : 'Die Übung konnte nicht im Plan gespeichert werden.')
+    }
+  }
+
   const togglePause = () => {
     if (session.isPaused && session.pauseStartedAt) {
       onChange({ ...session, isPaused: false, pausedMs: session.pausedMs + Date.now() - new Date(session.pauseStartedAt).getTime(), pauseStartedAt: undefined })
@@ -452,7 +557,7 @@ function ActiveWorkout({ session, history, availableExercises, availableExercise
     const repetitionLabel = trackingMode === 'duration' ? 'Sek.' : 'Wdh.'
     const previousSets = findLastCompletedSets(history, item.exerciseId)
     return <article className={item.skipped ? 'workout-exercise skipped' : 'workout-exercise'} key={item.id} data-exercise-id={item.exerciseId}>
-      <div className="exercise-head"><span className="exercise-index">{String(session.exercises.filter((exercise) => exercise.section === 'strength' && !exercise.removed).findIndex((exercise) => exercise.id === item.id) + 1).padStart(2, '0')}</span><div><h2>{item.exerciseName}</h2><p>{item.prescription} · {item.note}</p>{item.source !== 'template' && <span className={`source-badge ${item.source}`}>{item.source === 'added' ? 'Heute hinzugefügt' : `Heute ersetzt: ${availableExerciseById.get(item.replacedExerciseId ?? '')?.name ?? item.replacedExerciseId}`}</span>}</div><details className="session-exercise-menu"><summary aria-label={`${item.exerciseName} Aktionen`}>…</summary><div><button onClick={() => setPicker({ mode: 'replace', exerciseIndex })}>Für heute ersetzen</button><button onClick={() => updateExercise(exerciseIndex, (exercise) => ({ ...exercise, removed: true }))}>Für heute entfernen</button><button onClick={() => updateExercise(exerciseIndex, (exercise) => ({ ...exercise, skipped: !exercise.skipped }))}>{item.skipped ? 'Übung fortsetzen' : 'Überspringen'}</button></div></details></div>
+      <div className="exercise-head"><span className="exercise-index">{String(session.exercises.filter((exercise) => exercise.section === 'strength' && !exercise.removed).findIndex((exercise) => exercise.id === item.id) + 1).padStart(2, '0')}</span><div><h2>{item.exerciseName}</h2><p>{item.prescription} · {item.note}</p>{item.source !== 'template' && <span className={`source-badge ${item.source}`}>{item.source === 'added' ? 'Heute hinzugefügt' : `Heute ersetzt: ${availableExerciseById.get(item.replacedExerciseId ?? '')?.name ?? item.replacedExerciseId}`}</span>}</div><details className="session-exercise-menu"><summary aria-label={`${item.exerciseName} Aktionen`}>…</summary><div><button onClick={() => setPicker({ mode: 'replace', exerciseIndex })}>Für heute ersetzen</button><button onClick={() => updateExercise(exerciseIndex, (exercise) => ({ ...exercise, removed: true }))}>Für heute entfernen</button>{session.templateId && item.source !== 'template' && <button className="persist-plan-action" onClick={() => persistExercise(exerciseIndex, item)}>Dauerhaft in Plan übernehmen</button>}<button onClick={() => updateExercise(exerciseIndex, (exercise) => ({ ...exercise, skipped: !exercise.skipped }))}>{item.skipped ? 'Übung fortsetzen' : 'Überspringen'}</button></div></details></div>
       {detail && <details className="instructions"><summary>Ausführung & Ersatz</summary><p>{detail.execution}</p><small>Ersatz: {detail.substitute}</small></details>}
       {previousSets.length > 0 && <div className="previous-values"><span>Letztes Mal</span><strong>{previousSets.map((set) => `${set.weight ? `${set.weight} kg × ` : ''}${set.reps || '–'}`).join(' · ')}</strong></div>}
       {!item.skipped && <>
@@ -512,14 +617,14 @@ function trackingModeLabel(mode: ExerciseTrackingMode) {
   return 'Körpergewicht + Wiederholungen'
 }
 
-function ExercisePicker({ mode, currentExerciseId, availableExercises, recentIds, onCreateCustom, onSelect, onClose }: { mode: 'add' | 'replace'; currentExerciseId?: string; availableExercises: Exercise[]; recentIds: string[]; onCreateCustom: (input: CustomExerciseInput) => Promise<Exercise>; onSelect: (exercise: Exercise) => void; onClose: () => void }) {
+function ExercisePicker({ mode, scope = 'session', currentExerciseId, availableExercises, recentIds, onCreateCustom, onSelect, onClose }: { mode: 'add' | 'replace'; scope?: 'session' | 'template'; currentExerciseId?: string; availableExercises: Exercise[]; recentIds: string[]; onCreateCustom: (input: CustomExerciseInput) => Promise<Exercise>; onSelect: (exercise: Exercise) => void; onClose: () => void }) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<ExerciseFilter>('all')
   const [creating, setCreating] = useState(false)
   const eligible = useMemo(() => availableExercises.filter((exercise) => exercise.id !== currentExerciseId), [availableExercises, currentExerciseId])
   const candidates = useMemo(() => filterExercises(eligible, query, filter, recentIds), [eligible, filter, query, recentIds])
 
-  return <div className="sheet-backdrop"><section className="exercise-picker" role="dialog" aria-modal="true"><div className="sheet-handle" /><div className="sheet-title"><div><span className="eyebrow">Nur diese Session</span><h2>{mode === 'add' ? 'Übung hinzufügen' : 'Übung ersetzen'}</h2></div><button className="icon-button" onClick={onClose}>×</button></div>
+  return <div className="sheet-backdrop"><section className="exercise-picker" role="dialog" aria-modal="true"><div className="sheet-handle" /><div className="sheet-title"><div><span className="eyebrow">{scope === 'template' ? 'Dauerhafte Planänderung' : 'Nur diese Session'}</span><h2>{mode === 'add' ? 'Übung hinzufügen' : 'Übung ersetzen'}</h2></div><button className="icon-button" onClick={onClose}>×</button></div>
     {creating ? <CustomExerciseForm onCreate={async (input) => onSelect(await onCreateCustom(input))} onCancel={() => setCreating(false)} /> : <>
       <button className="create-exercise-button compact" onClick={() => setCreating(true)}>+ Eigene Übung erstellen</button>
       <label className="search"><span>⌕</span><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name, Kategorie oder Muskel" /></label>
