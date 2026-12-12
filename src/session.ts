@@ -115,7 +115,11 @@ export function createSessionExercise(
   }
 }
 
-export function createWorkoutSession(unit: PlanUnit, history: WorkoutSession[] = []): WorkoutSession {
+export function createWorkoutSession(
+  unit: PlanUnit,
+  history: WorkoutSession[] = [],
+  availableExerciseById: ReadonlyMap<string, Exercise> = exerciseById,
+): WorkoutSession {
   return {
     id: uid('session'),
     templateId: unit.id === 'free-training' ? undefined : unit.id,
@@ -126,8 +130,8 @@ export function createWorkoutSession(unit: PlanUnit, history: WorkoutSession[] =
     status: 'active',
     startedAt: new Date().toISOString(),
     exercises: unit.steps.map((step, index) => {
-      const exercise = exerciseById.get(step.exerciseId)
-      if (!exercise) throw new Error(`Übung nicht gefunden: ${step.exerciseId}`)
+      const exercise = availableExerciseById.get(step.exerciseId)
+      if (!exercise) throw new Error(`Eine Übung im Plan „${unit.name}“ fehlt in deiner Bibliothek (${step.exerciseId}). Bitte ersetze sie unter „Plan → Trainingsplan bearbeiten“.`)
       const section = step.section ?? (unit.kind === 'routine' ? 'routine' : 'strength')
       const targetSets = step.targetSets ?? 1
       const previousSets = section === 'strength' ? findLastCompletedSets(history, exercise.id) : []

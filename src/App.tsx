@@ -108,13 +108,17 @@ function App() {
       navigate('train')
       return
     }
-    const unit = workoutTemplateById.get(unitId)
-    if (!unit) throw new Error('Trainingseinheit nicht gefunden')
-    const session = createWorkoutSession(unit, sessions.filter((item) => item.status === 'completed'))
-    await saveSession(session)
-    setActive(session)
-    setSessions((current) => [session, ...current])
-    navigate('train')
+    try {
+      const unit = workoutTemplateById.get(unitId)
+      if (!unit) throw new Error('Trainingseinheit nicht gefunden')
+      const session = createWorkoutSession(unit, sessions.filter((item) => item.status === 'completed'), allExerciseById)
+      await saveSession(session)
+      setActive(session)
+      setSessions((current) => [session, ...current])
+      navigate('train')
+    } catch (cause) {
+      setToast(cause instanceof Error ? cause.message : 'Das Training konnte nicht gestartet werden. Bitte versuche es erneut.')
+    }
   }
 
   const complete = async (session: WorkoutSession) => {

@@ -7,8 +7,43 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 const server = await createServer({ root, configFile: false, appType: 'custom', server: { middlewareMode: true, hmr: false } })
 const { calculateExerciseStatistics, calculateProgressEntries, calculateWorkoutSummary } = await server.ssrLoadModule('/src/statistics.ts')
 const { addTemplateStep, applySessionExerciseToTemplate, createTemplateStep, moveTemplateStep, removeTemplateStep, updateTemplateStep } = await server.ssrLoadModule('/src/templates.ts')
+const { createWorkoutSession } = await server.ssrLoadModule('/src/session.ts')
+const { planUnits, exercises } = await server.ssrLoadModule('/src/data.ts')
+const { createCustomExercise } = await server.ssrLoadModule('/src/exercise-db.ts')
 
 after(async () => server.close())
+
+test('startet dauerhaft angepasstes Training B mit einer eigenen Übung und historischen Werten', () => {
+  const custom = createCustomExercise({ name: 'Meine Brustmaschine', category: 'Brust', trackingMode: 'weight_reps' })
+  const original = planUnits.find((unit) => unit.id === 'training-b')
+  const template = updateTemplateStep(original, 'b-strength-chest', { exerciseId: custom.id, targetSets: 4, restSeconds: 180 })
+  const history = [session('previous', '2026-12-01T10:00:00.000Z', custom.id, [set('last-set', '40', '12')])]
+  const before = JSON.stringify({ original, template, history })
+  const started = createWorkoutSession(template, history, new Map([...exercises, custom].map((exercise) => [exercise.id, exercise])))
+  const chest = started.exercises.find((exercise) => exercise.exerciseId === custom.id)
+  assert.equal(started.sessionType, 'training-b')
+  assert.equal(chest.exerciseName, custom.name)
+  assert.equal(chest.sets.length, 4)
+  assert.equal(chest.restSeconds, 180)
+  assert.equal(chest.sets[0].weight, '40')
+  assert.equal(chest.sets[0].reps, '12')
+  assert.equal(chest.sets[0].done, false)
+  chest.sets[0].weight = '45'
+  assert.equal(JSON.stringify({ original, template, history }), before)
+})
+
+test('startet Standardtraining B weiterhin ohne zusätzliche Übungsbibliothek', () => {
+  const started = createWorkoutSession(planUnits.find((unit) => unit.id === 'training-b'))
+  assert.equal(started.status, 'active')
+  assert.ok(started.exercises.some((exercise) => exercise.exerciseId === 'leg-extension'))
+})
+
+test('meldet fehlende Planübungen verständlich und erhält den gespeicherten Plan', () => {
+  const template = updateTemplateStep(planUnits.find((unit) => unit.id === 'training-b'), 'b-strength-chest', { exerciseId: 'missing-custom-exercise' })
+  const before = JSON.stringify(template)
+  assert.throws(() => createWorkoutSession(template), /Bitte ersetze sie unter „Plan → Trainingsplan bearbeiten“/)
+  assert.equal(JSON.stringify(template), before)
+})
 
 function set(id, weight, reps, done = true) {
   return { id, weight, reps, rir: '', done }
